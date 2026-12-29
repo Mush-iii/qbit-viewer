@@ -83,17 +83,55 @@ fn color(t: &Theme, key: &str, fallback: &str) -> Color32 {
 }
 
 fn apply_theme(ctx: &egui::Context, t: &Theme) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = color(t, "base", "#1e2233");
-    v.window_fill = color(t, "mantle", "#181b28");
-    v.extreme_bg_color = color(t, "crust", "#12141e");
-    v.faint_bg_color = color(t, "mantle", "#181b28");
-    v.override_text_color = Some(color(t, "text", "#dde2f0"));
-    v.selection.bg_fill = color(t, "surface2", "#434a63");
-    v.widgets.inactive.weak_bg_fill = color(t, "surface0", "#2a2f42");
-    v.widgets.hovered.weak_bg_fill = color(t, "surface1", "#363c52");
-    v.widgets.noninteractive.bg_stroke.color = color(t, "surface0", "#2a2f42");
-    ctx.set_visuals(v);
+    let border = egui::Stroke::new(1.0, color(t, "surface0", "#27272a"));
+    let accent = color(t, "blue", "#3b82f6");
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.button_padding = egui::vec2(12.0, 6.0);
+    for (kind, size) in [(egui::TextStyle::Body, 14.0), (egui::TextStyle::Button, 13.5), (egui::TextStyle::Heading, 19.0)] {
+        style.text_styles.insert(kind, egui::FontId::proportional(size));
+    }
+    let v = &mut style.visuals;
+    *v = egui::Visuals::dark();
+    v.panel_fill = color(t, "base", "#09090b");
+    v.window_fill = color(t, "mantle", "#18181b");
+    v.faint_bg_color = color(t, "mantle", "#111113");
+    v.extreme_bg_color = color(t, "crust", "#18181b");
+    v.override_text_color = Some(color(t, "text", "#e4e4e7"));
+    v.selection.bg_fill = accent.gamma_multiply(0.35);
+    v.selection.stroke = egui::Stroke::new(1.0, accent);
+    v.window_stroke = border;
+    v.window_rounding = 10.0.into();
+    v.widgets.noninteractive.bg_stroke = border;
+    for (w, key, fill) in [
+        (&mut v.widgets.inactive, "surface0", "#1f1f23"),
+        (&mut v.widgets.hovered, "surface1", "#2e2e33"),
+        (&mut v.widgets.active, "surface2", "#3f3f46"),
+        (&mut v.widgets.open, "surface1", "#2e2e33"),
+    ] {
+        w.weak_bg_fill = color(t, key, fill);
+        w.bg_fill = w.weak_bg_fill;
+        w.bg_stroke = border;
+        w.rounding = 6.0.into();
+    }
+    ctx.set_style(style);
+}
+
+fn card(ui: &egui::Ui) -> egui::Frame {
+    egui::Frame::none()
+        .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().window_stroke)
+        .rounding(10.0)
+        .inner_margin(14.0)
+}
+
+fn load_font(ctx: &egui::Context) {
+    if let Ok(data) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert("segoe".into(), egui::FontData::from_owned(data));
+        fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "segoe".into());
+        ctx.set_fonts(fonts);
+    }
 }
 
 struct App {
@@ -121,6 +159,7 @@ impl App {
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
+        load_font(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, &cfg.colors);
         let mut app = Self {
             settings: cfg.instances.is_empty(),
@@ -173,20 +212,29 @@ impl App {
     fn dashboard(&mut self, ui: &mut egui::Ui) {
         let snaps: Vec<_> = self.workers.iter().map(|w| w.state.lock().unwrap().clone()).collect();
         let total = |f: fn(&api::Snapshot) -> i64| snaps.iter().map(|s| f(s)).sum::<i64>();
-        ui.horizontal_wrapped(|ui| {
-            let count: usize = snaps.iter().map(|s| s.torrents.len()).sum();
-            ui.heading(format!("{count} torrents"));
-            ui.separator();
-            ui.heading(format!("↓ {}", speed(total(|s| s.server_state.dl_info_speed))));
-            ui.heading(format!("↑ {}", speed(total(|s| s.server_state.up_info_speed))));
-            ui.separator();
-            ui.heading(format!("Size {}", bytes(total(|s| s.torrents.values().map(|t| t.size).sum()))));
+        let count: usize = snaps.iter().map(|s| s.torrents.len()).sum();
+        let stats = [
+            ("TORRENTS", count.to_string()),
+            ("DOWNLOAD", speed(total(|s| s.server_state.dl_info_speed))),
+            ("UPLOAD", speed(total(|s| s.server_state.up_info_speed))),
+            ("TOTAL SIZE", bytes(total(|s| s.torrents.values().map(|t| t.size).sum()))),
+        ];
+        ui.heading("Dashboard");
+        ui.columns(4, |cols| {
+            for (ui, (label, value)) in cols.iter_mut().zip(stats) {
+                card(ui).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.weak(label);
+                    ui.label(egui::RichText::new(value).size(22.0).strong());
+                });
+            }
         });
         ui.add_space(8.0);
+        ui.heading("Clients");
         egui::ScrollArea::vertical().show(ui, |ui| {
             for (i, (inst, s)) in self.cfg.instances.iter().zip(&snaps).enumerate() {
                 let st = &s.server_state;
-                egui::Frame::group(ui.style()).show(ui, |ui| {
+                card(ui).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.strong(&inst.name);
@@ -303,7 +351,7 @@ impl App {
             for (_, w) in COLS {
                 table = table.column(Column::initial(w).resizable(true).clip(true));
             }
-            table.header(22.0, |mut header| {
+            table.header(32.0, |mut header| {
                 for (i, (name, _)) in COLS.iter().enumerate() {
                     header.col(|ui| {
                         let mark = if self.sort.0 != i { "" } else if self.sort.1 { " ⏶" } else { " ⏷" };
@@ -313,7 +361,7 @@ impl App {
                     });
                 }
             }).body(|body| {
-                body.rows(22.0, rows.len(), |mut row| {
+                body.rows(30.0, rows.len(), |mut row| {
                     let (hash, t) = rows[row.index()];
                     row.set_selected(self.selected.contains(hash));
                     let cells = [
@@ -431,16 +479,33 @@ impl eframe::App for App {
         if let Some(t) = self.theme_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.themes = t;
         }
-        egui::TopBottomPanel::top("top").show(ctx, |ui| {
+        let style = ctx.style();
+        let bar = egui::Frame::none().fill(style.visuals.window_fill).inner_margin(egui::Margin::symmetric(16.0, 10.0));
+        egui::TopBottomPanel::top("top").frame(bar).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.heading("qBit Viewer");
-                if ui.button("Settings").clicked() {
-                    self.draft = self.cfg.instances.clone();
-                    self.settings = true;
+                ui.label(egui::RichText::new("qBit Viewer").size(18.0).strong());
+                ui.add_space(20.0);
+                if ui.selectable_label(self.current.is_none(), "Dashboard").clicked() {
+                    self.current = None;
                 }
+                for (i, inst) in self.cfg.instances.iter().enumerate() {
+                    if ui.selectable_label(self.current == Some(i), &inst.name).clicked() && self.current != Some(i) {
+                        self.current = Some(i);
+                        self.selected.clear();
+                        self.category.clear();
+                        self.tag.clear();
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Settings").clicked() {
+                        self.draft = self.cfg.instances.clone();
+                        self.settings = true;
+                    }
+                });
             });
         });
-        egui::CentralPanel::default().show(ctx, |ui| match self.current {
+        let body = egui::Frame::none().fill(style.visuals.panel_fill).inner_margin(16.0);
+        egui::CentralPanel::default().frame(body).show(ctx, |ui| match self.current {
             Some(i) => self.instance(ui, i),
             None => self.dashboard(ui),
         });
