@@ -2,12 +2,12 @@
 mod api;
 
 use api::{Cmd, Instance, Torrent, Worker};
-use eframe::egui::{self, Color32};
+use eframe::egui::{self, pos2, vec2, Color32, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 type Theme = BTreeMap<String, String>;
 const THEME_URL: &str = "https://themebd.puls3.workers.dev/themes/all";
@@ -82,47 +82,62 @@ fn color(t: &Theme, key: &str, fallback: &str) -> Color32 {
     Color32::from_hex(hex).unwrap_or(Color32::GRAY)
 }
 
+#[derive(Clone, Copy)]
+struct Pal { bg: Color32, side: Color32, card: Color32, line: Color32, hover: Color32, text: Color32, dim: Color32, accent: Color32, down: Color32, up: Color32, red: Color32 }
+
+fn pal(t: &Theme) -> Pal {
+    let c = |k: &str, f: &str| color(t, k, f);
+    let text = c("text", "#e6e8f0");
+    let bg = c("base", "#12141c");
+    Pal {
+        bg, text,
+        side: c("crust", "#0d0f16"),
+        card: c("mantle", "#191c27"),
+        line: c("surface0", "#272b3a"),
+        hover: c("surface1", "#32374a"),
+        dim: mix(text, bg, 0.42),
+        accent: c("blue", "#7c8cff"),
+        down: c("teal", "#4fd6b0"),
+        up: c("peach", "#ffab6b"),
+        red: c("red", "#f0647c"),
+    }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let f = |x: u8, y: u8| (x as f32 * (1.0 - t) + y as f32 * t) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
 fn apply_theme(ctx: &egui::Context, t: &Theme) {
-    let border = egui::Stroke::new(1.0, color(t, "surface0", "#27272a"));
-    let accent = color(t, "blue", "#3b82f6");
+    let p = pal(t);
     let mut style = (*ctx.style()).clone();
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    for (kind, size) in [(egui::TextStyle::Body, 14.0), (egui::TextStyle::Button, 13.5), (egui::TextStyle::Heading, 19.0)] {
+    style.spacing.item_spacing = vec2(10.0, 10.0);
+    style.spacing.button_padding = vec2(14.0, 7.0);
+    style.spacing.interact_size.y = 30.0;
+    for (kind, size) in [(egui::TextStyle::Body, 14.0), (egui::TextStyle::Button, 13.5), (egui::TextStyle::Heading, 24.0), (egui::TextStyle::Small, 12.0)] {
         style.text_styles.insert(kind, egui::FontId::proportional(size));
     }
     let v = &mut style.visuals;
     *v = egui::Visuals::dark();
-    v.panel_fill = color(t, "base", "#09090b");
-    v.window_fill = color(t, "mantle", "#18181b");
-    v.faint_bg_color = color(t, "mantle", "#111113");
-    v.extreme_bg_color = color(t, "crust", "#18181b");
-    v.override_text_color = Some(color(t, "text", "#e4e4e7"));
-    v.selection.bg_fill = accent.gamma_multiply(0.35);
-    v.selection.stroke = egui::Stroke::new(1.0, accent);
-    v.window_stroke = border;
-    v.window_rounding = 10.0.into();
-    v.widgets.noninteractive.bg_stroke = border;
-    for (w, key, fill) in [
-        (&mut v.widgets.inactive, "surface0", "#1f1f23"),
-        (&mut v.widgets.hovered, "surface1", "#2e2e33"),
-        (&mut v.widgets.active, "surface2", "#3f3f46"),
-        (&mut v.widgets.open, "surface1", "#2e2e33"),
-    ] {
-        w.weak_bg_fill = color(t, key, fill);
-        w.bg_fill = w.weak_bg_fill;
-        w.bg_stroke = border;
-        w.rounding = 6.0.into();
+    v.panel_fill = p.bg;
+    v.window_fill = p.card;
+    v.faint_bg_color = mix(p.bg, p.card, 0.6);
+    v.extreme_bg_color = p.side;
+    v.override_text_color = Some(p.text);
+    v.selection.bg_fill = mix(p.bg, p.accent, 0.28);
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_rounding = 14.0.into();
+    v.menu_rounding = 10.0.into();
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    for (w, fill) in [(&mut v.widgets.inactive, p.line), (&mut v.widgets.hovered, p.hover), (&mut v.widgets.active, p.hover), (&mut v.widgets.open, p.hover)] {
+        w.weak_bg_fill = fill;
+        w.bg_fill = fill;
+        w.bg_stroke = Stroke::NONE;
+        w.rounding = 8.0.into();
+        w.expansion = 0.0;
     }
     ctx.set_style(style);
-}
-
-fn card(ui: &egui::Ui) -> egui::Frame {
-    egui::Frame::none()
-        .fill(ui.visuals().window_fill)
-        .stroke(ui.visuals().window_stroke)
-        .rounding(10.0)
-        .inner_margin(14.0)
 }
 
 fn load_font(ctx: &egui::Context) {
@@ -133,6 +148,59 @@ fn load_font(ctx: &egui::Context) {
         ctx.set_fonts(fonts);
     }
 }
+
+fn card(p: Pal) -> egui::Frame {
+    egui::Frame::none().fill(p.card).stroke(Stroke::new(1.0, p.line)).rounding(14.0).inner_margin(16.0)
+}
+
+fn primary(p: Pal, text: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(text).color(p.side).strong()).fill(p.accent)
+}
+
+fn state_color(p: Pal, state: &str) -> Color32 {
+    match classify(state).1 {
+        "Downloading" | "Metadata" => p.down,
+        "Uploading" => p.up,
+        "Error" | "Missing" => p.red,
+        "Checking" => p.accent,
+        _ => p.dim,
+    }
+}
+
+fn progress(ui: &mut egui::Ui, p: Pal, value: f32, fill: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+    let bar = egui::Rect::from_min_max(pos2(r.left(), r.center().y - 3.0), pos2((r.right() - 42.0).max(r.left()), r.center().y + 3.0));
+    ui.painter().rect_filled(bar, 3.0, p.line);
+    let mut done = bar;
+    done.set_width(bar.width() * value.clamp(0.0, 1.0));
+    ui.painter().rect_filled(done, 3.0, fill);
+    ui.painter().text(r.right_center(), egui::Align2::RIGHT_CENTER, format!("{:.0}%", value * 100.0), egui::FontId::proportional(12.0), p.dim);
+}
+
+/// Live throughput: download and upload share one scale.
+fn graph(ui: &mut egui::Ui, p: Pal, hist: &VecDeque<(f32, f32)>, height: f32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let max = hist.iter().fold(1024.0_f32, |m, h| m.max(h.0).max(h.1)) * 1.15;
+    for i in 0..4 {
+        ui.painter().hline(r.x_range(), r.top() + height * i as f32 / 3.0, Stroke::new(1.0, p.line));
+    }
+    let step = r.width() / (HISTORY - 1) as f32;
+    let start = HISTORY - hist.len();
+    for (up, col) in [(false, p.down), (true, p.up)] {
+        let pts: Vec<_> = hist.iter().enumerate().map(|(i, h)| {
+            let v = if up { h.1 } else { h.0 };
+            pos2(r.left() + (start + i) as f32 * step, r.bottom() - v / max * height)
+        }).collect();
+        for w in pts.windows(2) {
+            let quad = vec![w[0], w[1], pos2(w[1].x, r.bottom()), pos2(w[0].x, r.bottom())];
+            ui.painter().add(egui::Shape::convex_polygon(quad, col.gamma_multiply(0.10), Stroke::NONE));
+        }
+        ui.painter().add(egui::Shape::line(pts, Stroke::new(2.0, col)));
+    }
+    ui.painter().text(r.left_top() + vec2(0.0, 3.0), egui::Align2::LEFT_TOP, speed((max / 1.15) as i64), egui::FontId::proportional(11.0), p.dim);
+}
+
+const HISTORY: usize = 90;
 
 struct App {
     cfg: Config,
@@ -151,6 +219,8 @@ struct App {
     limits: [String; 2],
     themes: BTreeMap<String, Theme>,
     theme_rx: Option<mpsc::Receiver<BTreeMap<String, Theme>>>,
+    history: VecDeque<(f32, f32)>,
+    sampled: Instant,
 }
 
 impl App {
@@ -178,6 +248,8 @@ impl App {
             limits: Default::default(),
             themes: BTreeMap::new(),
             theme_rx: None,
+            history: VecDeque::new(),
+            sampled: Instant::now(),
         };
         app.restart(&cc.egui_ctx);
         app
@@ -209,87 +281,159 @@ impl App {
         }
     }
 
-    fn dashboard(&mut self, ui: &mut egui::Ui) {
-        let snaps: Vec<_> = self.workers.iter().map(|w| w.state.lock().unwrap().clone()).collect();
-        let total = |f: fn(&api::Snapshot) -> i64| snaps.iter().map(|s| f(s)).sum::<i64>();
-        let count: usize = snaps.iter().map(|s| s.torrents.len()).sum();
-        let stats = [
-            ("TORRENTS", count.to_string()),
-            ("DOWNLOAD", speed(total(|s| s.server_state.dl_info_speed))),
-            ("UPLOAD", speed(total(|s| s.server_state.up_info_speed))),
-            ("TOTAL SIZE", bytes(total(|s| s.torrents.values().map(|t| t.size).sum()))),
-        ];
-        ui.heading("Dashboard");
-        ui.columns(4, |cols| {
-            for (ui, (label, value)) in cols.iter_mut().zip(stats) {
-                card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.weak(label);
-                    ui.label(egui::RichText::new(value).size(22.0).strong());
-                });
+    fn open(&mut self, page: Option<usize>) {
+        self.settings = false;
+        if self.current != page {
+            self.current = page;
+            self.selected.clear();
+            self.category.clear();
+            self.tag.clear();
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui, p: Pal) {
+        ui.label(RichText::new("qBit Viewer").size(20.0).strong());
+        ui.add_space(14.0);
+        let w = ui.available_width();
+        let nav = |ui: &mut egui::Ui, on: bool, title: &str, sub: Option<(String, Color32)>| {
+            let (r, res) = ui.allocate_exact_size(vec2(w, if sub.is_some() { 52.0 } else { 36.0 }), Sense::click());
+            if on || res.hovered() {
+                ui.painter().rect_filled(r, 10.0, if on { p.line } else { p.card });
             }
-        });
+            let font = egui::FontId::proportional(14.0);
+            let clip = ui.painter().with_clip_rect(r.shrink(4.0));
+            if let Some((sub, dot)) = sub {
+                clip.circle_filled(r.left_top() + vec2(14.0, 17.0), 4.0, dot);
+                clip.text(r.left_top() + vec2(26.0, 8.0), egui::Align2::LEFT_TOP, title, font, p.text);
+                clip.text(r.left_top() + vec2(26.0, 29.0), egui::Align2::LEFT_TOP, sub, egui::FontId::proportional(11.5), p.dim);
+            } else {
+                clip.text(r.left_center() + vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, title, font, p.text);
+            }
+            res.clicked()
+        };
+        if nav(ui, !self.settings && self.current.is_none(), "Overview", None) {
+            self.open(None);
+        }
         ui.add_space(8.0);
-        ui.heading("Clients");
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for (i, (inst, s)) in self.cfg.instances.iter().zip(&snaps).enumerate() {
-                let st = &s.server_state;
-                card(ui).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        ui.strong(&inst.name);
-                        if ui.button("Open").clicked() {
-                            self.current = Some(i);
-                            self.selected.clear();
-                            self.category.clear();
-                            self.tag.clear();
-                        }
-                    });
-                    if let Some(e) = &s.error {
-                        ui.colored_label(color(&self.cfg.colors, "red", "#e05068"), e);
-                    } else if !s.loaded {
-                        ui.label("Connecting…");
-                    } else {
-                        let ratio = st.alltime_ul as f64 / st.alltime_dl.max(1) as f64;
-                        ui.label(format!(
-                            "↓ {}   ↑ {}   Free {}   All-time ↓ {} ↑ {}   Ratio {ratio:.2}",
-                            speed(st.dl_info_speed), speed(st.up_info_speed), bytes(st.free_space_on_disk),
-                            bytes(st.alltime_dl), bytes(st.alltime_ul)
-                        ));
-                    }
-                });
+        let mut go = None;
+        for (i, (inst, worker)) in self.cfg.instances.iter().zip(&self.workers).enumerate() {
+            let s = worker.state.lock().unwrap().clone();
+            let (sub, dot) = if s.error.is_some() {
+                ("Offline".to_string(), p.red)
+            } else if !s.loaded {
+                ("Connecting…".to_string(), p.dim)
+            } else {
+                (format!("↓ {}   ↑ {}", speed(s.server_state.dl_info_speed), speed(s.server_state.up_info_speed)), p.down)
+            };
+            if nav(ui, !self.settings && self.current == Some(i), &inst.name, Some((sub, dot))) {
+                go = Some(i);
+            }
+        }
+        if let Some(i) = go {
+            self.open(Some(i));
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            if nav(ui, self.settings, "Settings", None) && !self.settings {
+                self.draft = self.cfg.instances.clone();
+                self.settings = true;
             }
         });
     }
 
-    fn instance(&mut self, ui: &mut egui::Ui, idx: usize) {
-        let snap = self.workers[idx].state.lock().unwrap().clone();
-        let cats: BTreeSet<&str> = snap.torrents.values().map(|t| t.category.as_str()).filter(|c| !c.is_empty()).collect();
-        let tags: BTreeSet<&str> = snap.torrents.values().flat_map(|t| t.tags.split(',')).map(str::trim).filter(|c| !c.is_empty()).collect();
-        ui.horizontal(|ui| {
-            if ui.button("← Back").clicked() {
-                self.current = None;
+    fn dashboard(&mut self, ui: &mut egui::Ui, p: Pal) {
+        let snaps: Vec<_> = self.workers.iter().map(|w| w.state.lock().unwrap().clone()).collect();
+        let total = |f: fn(&api::Snapshot) -> i64| snaps.iter().map(|s| f(s)).sum::<i64>();
+        ui.heading("Overview");
+        if snaps.is_empty() {
+            ui.label("No clients yet. Add one to see its torrents here.");
+            if ui.add(primary(p, "Add client")).clicked() {
+                self.settings = true;
             }
-            ui.strong(&self.cfg.instances[idx].name);
-            ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(200.0));
-            for (id, value, options) in [("Category", &mut self.category, &cats), ("Tag", &mut self.tag, &tags)] {
-                let label = if value.is_empty() { id.to_string() } else { value.clone() };
-                egui::ComboBox::from_id_salt(id).selected_text(label).show_ui(ui, |ui| {
-                    ui.selectable_value(value, String::new(), "All");
-                    for o in options {
-                        ui.selectable_value(value, o.to_string(), *o);
+            return;
+        }
+        card(p).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (label, value, col) in [("Download", total(|s| s.server_state.dl_info_speed), p.down), ("Upload", total(|s| s.server_state.up_info_speed), p.up)] {
+                    ui.vertical(|ui| {
+                        ui.set_width(220.0);
+                        ui.label(RichText::new(label).color(col));
+                        ui.label(RichText::new(speed(value)).size(34.0).strong());
+                    });
+                }
+                ui.vertical(|ui| {
+                    let count: usize = snaps.iter().map(|s| s.torrents.len()).sum();
+                    ui.label(RichText::new(format!("{count} torrents")).size(18.0));
+                    ui.label(RichText::new(format!("{} total size", bytes(total(|s| s.torrents.values().map(|t| t.size).sum())))).color(p.dim));
+                });
+            });
+            graph(ui, p, &self.history, 150.0);
+        });
+        let mut go = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for (i, (inst, s)) in self.cfg.instances.iter().zip(&snaps).enumerate() {
+                let st = &s.server_state;
+                card(p).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(&inst.name).size(17.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Open").clicked() {
+                                go = Some(i);
+                            }
+                        });
+                    });
+                    if let Some(e) = &s.error {
+                        ui.colored_label(p.red, e);
+                    } else if !s.loaded {
+                        ui.colored_label(p.dim, "Connecting…");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            let ratio = st.alltime_ul as f64 / st.alltime_dl.max(1) as f64;
+                            for (label, value) in [("Down", speed(st.dl_info_speed)), ("Up", speed(st.up_info_speed)), ("Free space", bytes(st.free_space_on_disk)), ("Downloaded", bytes(st.alltime_dl)), ("Uploaded", bytes(st.alltime_ul)), ("Ratio", format!("{ratio:.2}"))] {
+                                ui.vertical(|ui| {
+                                    ui.set_width(105.0);
+                                    ui.label(RichText::new(label).small().color(p.dim));
+                                    ui.label(value);
+                                });
+                            }
+                        });
                     }
                 });
             }
         });
+        if let Some(i) = go {
+            self.open(Some(i));
+        }
+    }
+
+    fn instance(&mut self, ui: &mut egui::Ui, p: Pal, idx: usize) {
+        let snap = self.workers[idx].state.lock().unwrap().clone();
+        let cats: BTreeSet<&str> = snap.torrents.values().map(|t| t.category.as_str()).filter(|c| !c.is_empty()).collect();
+        let tags: BTreeSet<&str> = snap.torrents.values().flat_map(|t| t.tags.split(',')).map(str::trim).filter(|c| !c.is_empty()).collect();
+        ui.horizontal(|ui| {
+            ui.heading(&self.cfg.instances[idx].name);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (id, value, options) in [("Tag", &mut self.tag, &tags), ("Category", &mut self.category, &cats)] {
+                    let label = if value.is_empty() { id.to_string() } else { value.clone() };
+                    egui::ComboBox::from_id_salt(id).selected_text(label).show_ui(ui, |ui| {
+                        ui.selectable_value(value, String::new(), "All");
+                        for o in options {
+                            ui.selectable_value(value, o.to_string(), *o);
+                        }
+                    });
+                }
+                ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search torrents").desired_width(240.0).margin(vec2(10.0, 7.0)));
+            });
+        });
         ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
             for f in FILTERS {
                 let n = snap.torrents.values().filter(|t| f == "All" || classify(&t.state).0 == f).count();
-                ui.selectable_value(&mut self.filter, f, format!("{f} ({n})"));
+                ui.selectable_value(&mut self.filter, f, format!("{f}  {n}"));
             }
         });
         if let Some(e) = &snap.error {
-            ui.colored_label(color(&self.cfg.colors, "red", "#e05068"), e);
+            ui.colored_label(p.red, e);
         }
         let needle = self.search.to_lowercase();
         let mut rows: Vec<(&String, &Torrent)> = snap.torrents.iter().filter(|(_, t)| {
@@ -322,27 +466,29 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.selected.is_empty(), |ui| {
                 for (label, a) in actions {
-                    if ui.button(label).clicked() {
+                    let text = if a == "delete" { RichText::new(label).color(p.red) } else { RichText::new(label) };
+                    if ui.button(text).clicked() {
                         action = Some(a);
                     }
                 }
             });
-            ui.label(format!("{} selected", self.selected.len()));
+            ui.colored_label(p.dim, if self.selected.is_empty() { "Select torrents to act on them".into() } else { format!("{} selected", self.selected.len()) });
         });
 
         let st = &snap.server_state;
-        egui::TopBottomPanel::bottom("status").show_inside(ui, |ui| {
+        egui::TopBottomPanel::bottom("status").frame(egui::Frame::none().inner_margin(egui::Margin { top: 10.0, ..Default::default() })).show_inside(ui, |ui| {
             ui.horizontal(|ui| {
                 for (i, (arrow, now, limit)) in [("↓", st.dl_info_speed, st.dl_rate_limit), ("↑", st.up_info_speed, st.up_rate_limit)].into_iter().enumerate() {
                     let cap = if limit > 0 { speed(limit) } else { "∞".into() };
-                    ui.label(format!("{arrow} {} [{cap}]", speed(now)));
+                    ui.colored_label(if i == 0 { p.down } else { p.up }, format!("{arrow} {}", speed(now)));
+                    ui.colored_label(p.dim, format!("limit {cap}"));
                     ui.add(egui::TextEdit::singleline(&mut self.limits[i]).hint_text("KiB/s").desired_width(60.0));
-                    if ui.button("Set").clicked() {
+                    if ui.button("Set limit").clicked() {
                         let kib: i64 = self.limits[i].trim().parse().unwrap_or(0);
                         self.send(Cmd::Limit(i == 0, kib.max(0) * 1024));
                     }
                 }
-                ui.label(format!("Free {}", bytes(st.free_space_on_disk)));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.colored_label(p.dim, format!("{} free", bytes(st.free_space_on_disk))));
             });
         });
 
@@ -351,17 +497,17 @@ impl App {
             for (_, w) in COLS {
                 table = table.column(Column::initial(w).resizable(true).clip(true));
             }
-            table.header(32.0, |mut header| {
+            table.header(34.0, |mut header| {
                 for (i, (name, _)) in COLS.iter().enumerate() {
                     header.col(|ui| {
                         let mark = if self.sort.0 != i { "" } else if self.sort.1 { " ⏶" } else { " ⏷" };
-                        if ui.button(format!("{name}{mark}")).clicked() {
+                        if ui.add(egui::Button::new(RichText::new(format!("{name}{mark}")).color(p.dim)).frame(false)).clicked() {
                             self.sort = (i, self.sort.0 == i && !self.sort.1);
                         }
                     });
                 }
             }).body(|body| {
-                body.rows(30.0, rows.len(), |mut row| {
+                body.rows(38.0, rows.len(), |mut row| {
                     let (hash, t) = rows[row.index()];
                     row.set_selected(self.selected.contains(hash));
                     let cells = [
@@ -372,9 +518,10 @@ impl App {
                     for (i, text) in cells.into_iter().enumerate() {
                         row.col(|ui| {
                             if i == 2 {
-                                ui.add(egui::ProgressBar::new(t.progress as f32).text(format!("{:.0}%", t.progress * 100.0)));
+                                progress(ui, p, t.progress as f32, state_color(p, &t.state));
                             } else {
-                                ui.add(egui::Label::new(text).selectable(false).truncate());
+                                let col = match i { 0 => p.text, 3 => state_color(p, &t.state), 6 if t.dlspeed > 0 => p.down, 7 if t.upspeed > 0 => p.up, _ => p.dim };
+                                ui.add(egui::Label::new(RichText::new(text).color(col)).selectable(false).truncate());
                             }
                         });
                     }
@@ -414,63 +561,69 @@ impl App {
         }
     }
 
-    fn settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.settings;
-        let mut saved = false;
-        egui::Window::new("Settings").open(&mut open).vscroll(true).show(ctx, |ui| {
+    fn settings_page(&mut self, ui: &mut egui::Ui, p: Pal) {
+        let ctx = ui.ctx().clone();
+        ui.heading("Settings");
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.set_max_width(560.0);
             let mut remove = None;
             for (i, inst) in self.draft.iter_mut().enumerate() {
-                egui::Grid::new(i).num_columns(2).show(ui, |ui| {
-                    for (label, value, secret) in [("Name", &mut inst.name, false), ("URL", &mut inst.url, false), ("Username", &mut inst.user, false), ("Password", &mut inst.pass, true)] {
-                        ui.label(label);
-                        ui.add(egui::TextEdit::singleline(value).password(secret));
-                        ui.end_row();
+                card(p).show(ui, |ui| {
+                    egui::Grid::new(i).num_columns(2).spacing(vec2(16.0, 8.0)).show(ui, |ui| {
+                        for (label, value, secret) in [("Name", &mut inst.name, false), ("URL", &mut inst.url, false), ("Username", &mut inst.user, false), ("Password", &mut inst.pass, true)] {
+                            ui.colored_label(p.dim, label);
+                            ui.add(egui::TextEdit::singleline(value).password(secret).desired_width(380.0).margin(vec2(10.0, 6.0)));
+                            ui.end_row();
+                        }
+                    });
+                    if ui.button(RichText::new("Remove client").color(p.red)).clicked() {
+                        remove = Some(i);
                     }
                 });
-                if ui.button("Remove").clicked() {
-                    remove = Some(i);
-                }
-                ui.separator();
             }
             if let Some(i) = remove {
                 self.draft.remove(i);
             }
-            if ui.button("+ Add client").clicked() {
+            if ui.button("Add client").clicked() {
                 self.draft.push(Instance { name: "qBittorrent".into(), url: "http://localhost:8080".into(), ..Default::default() });
             }
-            ui.add(egui::Slider::new(&mut self.cfg.refresh_ms, 500..=10000).text("Refresh ms"));
-
-            let before = self.cfg.theme.clone();
-            egui::ComboBox::from_label("Theme").selected_text(&before).show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.cfg.theme, "Default".into(), "Default");
-                for name in self.themes.keys() {
-                    ui.selectable_value(&mut self.cfg.theme, name.clone(), name);
-                }
-            });
-            if before != self.cfg.theme {
-                self.cfg.colors = self.themes.get(&self.cfg.theme).cloned().unwrap_or_default();
-                apply_theme(ctx, &self.cfg.colors);
-                self.save();
-            }
-            if ui.button("Load online themes").clicked() {
-                let (tx, rx) = mpsc::channel();
-                let c = ctx.clone();
-                std::thread::spawn(move || {
-                    if let Some(t) = ureq::get(THEME_URL).call().ok().and_then(|r| r.into_json().ok()) {
-                        let _ = tx.send(t);
-                        c.request_repaint();
+            card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(egui::Slider::new(&mut self.cfg.refresh_ms, 500..=10000).text("Refresh (ms)"));
+                let before = self.cfg.theme.clone();
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_label("Theme").selected_text(&before).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.cfg.theme, "Default".into(), "Default");
+                        for name in self.themes.keys() {
+                            ui.selectable_value(&mut self.cfg.theme, name.clone(), name);
+                        }
+                    });
+                    if ui.button("Load online themes").clicked() {
+                        let (tx, rx) = mpsc::channel();
+                        let c = ctx.clone();
+                        std::thread::spawn(move || {
+                            if let Some(t) = ureq::get(THEME_URL).call().ok().and_then(|r| r.into_json().ok()) {
+                                let _ = tx.send(t);
+                                c.request_repaint();
+                            }
+                        });
+                        self.theme_rx = Some(rx);
                     }
                 });
-                self.theme_rx = Some(rx);
+                if before != self.cfg.theme {
+                    self.cfg.colors = self.themes.get(&self.cfg.theme).cloned().unwrap_or_default();
+                    apply_theme(&ctx, &self.cfg.colors);
+                    self.save();
+                }
+            });
+            if ui.add(primary(p, "Save changes")).clicked() {
+                self.cfg.instances = self.draft.clone();
+                self.save();
+                self.restart(&ctx);
+                self.history.clear();
+                self.settings = false;
             }
-            saved = ui.button("Save").clicked();
         });
-        self.settings = open && !saved;
-        if saved {
-            self.cfg.instances = self.draft.clone();
-            self.save();
-            self.restart(ctx);
-        }
     }
 }
 
@@ -479,48 +632,39 @@ impl eframe::App for App {
         if let Some(t) = self.theme_rx.as_ref().and_then(|r| r.try_recv().ok()) {
             self.themes = t;
         }
-        let style = ctx.style();
-        let bar = egui::Frame::none().fill(style.visuals.window_fill).inner_margin(egui::Margin::symmetric(16.0, 10.0));
-        egui::TopBottomPanel::top("top").frame(bar).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("qBit Viewer").size(18.0).strong());
-                ui.add_space(20.0);
-                if ui.selectable_label(self.current.is_none(), "Dashboard").clicked() {
-                    self.current = None;
-                }
-                for (i, inst) in self.cfg.instances.iter().enumerate() {
-                    if ui.selectable_label(self.current == Some(i), &inst.name).clicked() && self.current != Some(i) {
-                        self.current = Some(i);
-                        self.selected.clear();
-                        self.category.clear();
-                        self.tag.clear();
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Settings").clicked() {
-                        self.draft = self.cfg.instances.clone();
-                        self.settings = true;
-                    }
-                });
+        let every = Duration::from_millis(self.cfg.refresh_ms.max(500));
+        if !self.workers.is_empty() && self.sampled.elapsed() >= every {
+            let total = self.workers.iter().fold((0.0, 0.0), |a, w| {
+                let s = w.state.lock().unwrap();
+                (a.0 + s.server_state.dl_info_speed as f32, a.1 + s.server_state.up_info_speed as f32)
+            });
+            self.history.push_back(total);
+            if self.history.len() > HISTORY {
+                self.history.pop_front();
+            }
+            self.sampled = Instant::now();
+        }
+        ctx.request_repaint_after(every);
+        let p = pal(&self.cfg.colors);
+        egui::SidePanel::left("side").exact_width(220.0).resizable(false)
+            .frame(egui::Frame::none().fill(p.side).inner_margin(14.0))
+            .show(ctx, |ui| self.sidebar(ui, p));
+        egui::CentralPanel::default().frame(egui::Frame::none().fill(p.bg).inner_margin(22.0)).show(ctx, |ui| {
+            ui.add_enabled_ui(self.confirm.is_none(), |ui| match self.current {
+                _ if self.settings => self.settings_page(ui, p),
+                Some(i) => self.instance(ui, p, i),
+                None => self.dashboard(ui, p),
             });
         });
-        let body = egui::Frame::none().fill(style.visuals.panel_fill).inner_margin(16.0);
-        egui::CentralPanel::default().frame(body).show(ctx, |ui| match self.current {
-            Some(i) => self.instance(ui, i),
-            None => self.dashboard(ui),
-        });
-        if self.settings {
-            self.settings_window(ctx);
-        }
         if let Some(hashes) = self.confirm.clone() {
-            egui::Window::new("Remove torrents").collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-                ui.label(format!("Remove {} torrent(s)?", hashes.len()));
+            egui::Window::new("Delete torrents").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+                ui.label(format!("Delete {} torrent(s) from this client?", hashes.len()));
                 ui.checkbox(&mut self.delete_files, "Also delete files");
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         self.confirm = None;
                     }
-                    if ui.button("Remove").clicked() {
+                    if ui.add(egui::Button::new(RichText::new("Delete").color(p.side).strong()).fill(p.red)).clicked() {
                         self.send(Cmd::Delete(hashes.clone(), self.delete_files));
                         self.selected.clear();
                         self.confirm = None;
@@ -533,7 +677,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 720.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1360.0, 800.0]).with_min_inner_size([900.0, 560.0]),
         ..Default::default()
     };
     eframe::run_native("qBit Viewer", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
